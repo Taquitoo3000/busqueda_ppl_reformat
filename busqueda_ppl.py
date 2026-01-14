@@ -40,6 +40,76 @@ def consolidar_expedientes(df_period):
     df_consolidado = df_period.groupby('Expediente').agg(agg_dict).reset_index()
     return df_consolidado
 
+def determinar_quien_presenta(expediente_df, ampliado_df):
+    # Filtrar registros del expediente actual en q_ampliado
+    registros_ampliado = ampliado_df[ampliado_df['Expediente'] == expediente_df['Expediente']]
+    # Si no hay registros en ampliado, usar la lógica original
+    if len(registros_ampliado) == 0:
+        quien_presenta = 'El agraviado (PPL)'
+        return quien_presenta
+    
+    # Si solo tiene un registro en q_ampliado
+    if len(registros_ampliado) == 1:
+        return 'El agraviado (PPL)'
+    
+    # Si tiene más de 1 registro
+    # Obtener valores únicos de Quejoso/Agraviado (asumiendo que el campo se llama así)
+    # Necesitamos conocer el nombre exacto del campo, asumiré que es 'Quejoso' o 'Agraviado'
+    # Verificamos primero los nombres de columnas disponibles
+    quejoso_col = None
+    for col in ['Quejoso/Agraviado', 'Quejoso', 'Agraviado', 'Tipo_Quejoso']:
+        if col in registros_ampliado.columns:
+            quejoso_col = col
+            break
+    
+    # Si no encontramos la columna, usar lógica original
+    if quejoso_col is None:
+        return 'El agraviado (PPL)'
+    
+    # Obtener valores únicos del campo Quejoso/Agraviado
+    valores_quejoso = registros_ampliado[quejoso_col].dropna().unique()
+    valores_quejoso = [str(v).strip().lower() for v in valores_quejoso]
+    
+    # Verificar si solo contiene "agraviada" o solo contiene "quejosa"
+    solo_agraviada = all('agraviada' in v or v == 'agraviada' for v in valores_quejoso)
+    solo_quejosa = all('quejosa' in v or v == 'quejosa' for v in valores_quejoso)
+    
+    if solo_agraviada or solo_quejosa:
+        return 'El agraviado (PPL)'
+    
+    # Verificar si hay mezcla de "quejosa" y "agraviada"
+    tiene_quejosa = any('quejosa' in v or v == 'quejosa' for v in valores_quejoso)
+    tiene_agraviada = any('agraviada' in v or v == 'agraviada' for v in valores_quejoso)
+    
+    if tiene_quejosa and tiene_agraviada:
+        # Verificar si hay registros de "quejosa" que tengan "abogado", "abogada" o "defensor" en Actividad
+        actividad_col = None
+        for col in ['Actividad', 'Ocupacion', 'Profesion']:
+            if col in registros_ampliado.columns:
+                actividad_col = col
+                break
+        
+        if actividad_col:
+            # Filtrar registros que sean "quejosa" (o contengan "quejosa")
+            registros_quejosa = registros_ampliado[
+                registros_ampliado[quejoso_col].str.contains('quejosa', case=False, na=False)
+            ]
+            
+            # Verificar si alguno tiene palabras relacionadas con abogado/defensor en Actividad
+            palabras_abogado = ['abogado', 'abogada', 'defensor', 'defensora', 'jurídico', 'legal']
+            tiene_representante = any(
+                any(palabra in str(act).lower() for palabra in palabras_abogado if pd.notna(act))
+                for act in registros_quejosa[actividad_col]
+            )
+            
+            if tiene_representante:
+                return 'Representante Legal'
+        
+        return 'Familiar'
+    
+    # Caso por defecto
+    return 'El agraviado (PPL)'
+
 # CARGAR Y PROCESAR DATOS
 print("="*60)
 print("Cargando tablas base desde Access...")
@@ -178,6 +248,12 @@ df['Estado'] = 'Guanajuato'
 df['Nombre_Centro'] = 'Procuraduría de los Derechos Humanos del Estado de Guanajuato'
 # Quién presenta Mapping
 df['Quien_Presenta'] = 'El agraviado (PPL)'
+# Aplicar la lógica de Quien_Presenta usando q_ampliado
+quien_presenta_list = []
+for idx, row in df.iterrows():
+    quien_presenta = determinar_quien_presenta(row, q_ampliado)
+    quien_presenta_list.append(quien_presenta)
+df['Quien_Presenta'] = quien_presenta_list
 df.loc[df['Organismo emisor'].str.contains('poder judi', case=False, na=False, regex=True), 'Quien_Presenta'] = 'Organo jurisdiccional (juces, etc.)'
 df.loc[df['Organismo emisor'].str.contains('defen', case=False, na=False, regex=True), 'Quien_Presenta'] = 'Representante Legal'
 df.loc[df['Recepcion'].str.contains('ofic', case=False, na=False, regex=True), 'Quien_Presenta'] = 'Medios de comunicación (Nota periodistica, redes sociales, etc.)'
